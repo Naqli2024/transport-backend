@@ -1129,10 +1129,6 @@ exports.getDriverSettlement = async (req, res) => {
     const { driverId } = req.params;
     const businessId = req.user?.businessId;
 
-    // ============================================
-    // VALIDATE AUTH
-    // ============================================
-
     if (!businessId) {
       return res.status(401).json({
         success: false,
@@ -1140,20 +1136,12 @@ exports.getDriverSettlement = async (req, res) => {
       });
     }
 
-    // ============================================
-    // VALIDATE DRIVER ID
-    // ============================================
-
     if (!mongoose.Types.ObjectId.isValid(driverId)) {
       return res.status(400).json({
         success: false,
         message: "Invalid driver ID",
       });
     }
-
-    // ============================================
-    // FIND DRIVER
-    // ============================================
 
     const driver = await Driver.findOne({
       _id: driverId,
@@ -1167,20 +1155,10 @@ exports.getDriverSettlement = async (req, res) => {
       });
     }
 
-    // ============================================
-    // FIND CLOSED TRIPS
-    //
-    // A driver settlement is generated only after
-    // the trip is closed.
-    //
-    // Leg must be completed and driver must belong
-    // to that leg.
-    // ============================================
-
+    // Find closed trips assigned to this driver
     const trips = await Trip.find({
       businessId,
       tripStatus: "Closed",
-
       journeyLegs: {
         $elemMatch: {
           legStatus: "Completed",
@@ -1194,197 +1172,104 @@ exports.getDriverSettlement = async (req, res) => {
       .sort({ createdAt: 1 })
       .lean();
 
-    // ============================================
-    // EXISTING DRIVER SETTLEMENT
-    // ============================================
+    const tripIds = trips.map((trip) => trip._id);
 
-    const driverSettlement =
-      driver.settlement || {};
+    // Fetch trip expenses
+    const expenses = tripIds.length
+      ? await TripExpense.find({
+          businessId,
+          tripId: { $in: tripIds },
+          expenseType: {
+            $in: ["Loading", "Unloading", "PC"],
+          },
+        }).lean()
+      : [];
 
     const existingSettledAmount = Number(
-      driverSettlement.settledAmount || 0,
+      driver.settlement?.settledAmount || 0,
     );
-
-    // ============================================
-    // TOTALS
-    // ============================================
 
     let totalDriverSalary = 0;
     let totalAdvance = 0;
     let totalExpense = 0;
     let totalOfficeShouldPay = 0;
-    let totalDriverShouldReturn = 0;
 
     const settlementTrips = [];
 
-    // ============================================
-    // PROCESS EACH CLOSED TRIP
-    // ============================================
-
+    // Process each trip
     for (const trip of trips) {
-      // ==========================================
-      // FIND DRIVER'S COMPLETED LEGS
-      // ==========================================
-
-      const driverLegs = (
-        trip.journeyLegs || []
-      ).filter((leg) => {
-        const driver1 =
-          leg.driver1?.toString();
-
-        const driver2 =
-          leg.driver2?.toString();
+      const driverLegs = (trip.journeyLegs || []).filter((leg) => {
+        const driver1 = leg.driver1?.toString();
+        const driver2 = leg.driver2?.toString();
 
         return (
           leg.legStatus === "Completed" &&
-          (
-            driver1 === driverId.toString() ||
-            driver2 === driverId.toString()
-          )
+          (driver1 === driverId.toString() ||
+            driver2 === driverId.toString())
         );
       });
 
-      if (!driverLegs.length) {
-        continue;
-      }
-
-      // ==========================================
-      // TRIP TOTALS
-      // ==========================================
+      if (!driverLegs.length) continue;
 
       let tripDriverSalary = 0;
       let tripAdvance = 0;
       let tripExpense = 0;
       let tripOfficeShouldPay = 0;
-      let tripDriverShouldReturn = 0;
 
       const legs = [];
 
-      // ==========================================
-      // TRIP EXPENSE ENTRIES
-      //
-      // These belong to the trip.
-      // If legNo is available, filter by leg.
-      // If legNo is not available, they are treated
-      // as trip-level expenses.
-      // ==========================================
+      const tripExpenseEntries = expenses.filter(
+        (expense) =>
+          expense.tripId.toString() === trip._id.toString(),
+      );
 
-      const expenseEntries = Array.isArray(
-        trip.totalExpenseEntries,
-      )
-        ? trip.totalExpenseEntries
-        : [];
-
-      // ==========================================
-      // PROCESS EACH DRIVER LEG
-      // ==========================================
-
-      for (
-        let legIndex = 0;
-        legIndex < driverLegs.length;
-        legIndex++
-      ) {
+      // Process each driver leg
+      for (let legIndex = 0; legIndex < driverLegs.length; legIndex++) {
         const leg = driverLegs[legIndex];
 
-        // ------------------------------------------
-        // DRIVER SALARY
-        // ------------------------------------------
+        // Driver salary
+        const driverSalary = Number(leg.driverSalary || 0);
 
-        const driverSalary = Number(
-          leg.driverSalary || 0,
+        // Driver advance history
+        const driverAdvanceEntries = Array.isArray(leg.driverAdvance)
+          ? leg.driverAdvance
+          : [];
+
+        const driverAdvance = driverAdvanceEntries.reduce(
+          (sum, advance) => sum + Number(advance.amount || 0),
+          0,
         );
 
-        // ------------------------------------------
-        // DRIVER ADVANCE
-        // ------------------------------------------
-
-        const driverAdvanceEntries =
-          Array.isArray(leg.driverAdvance)
-            ? leg.driverAdvance
-            : [];
-
-        const driverAdvance =
-          driverAdvanceEntries.reduce(
-            (sum, advance) =>
-              sum + Number(advance.amount || 0),
-            0,
-          );
-
-        // ------------------------------------------
-        // DIRECT LEG EXPENSES
-        // ------------------------------------------
-
-        const PC = Number(
-          leg.PC?.amount || 0,
-        );
-
+        // Weighbridge expense
         const weighbridge = Number(
           leg.weighbridge?.weighbridgeFee || 0,
         );
 
-        // ------------------------------------------
-        // EXPENSE CATEGORIES
-        // ------------------------------------------
+        // Find expenses belonging to this leg
+        const legExpenseEntries = tripExpenseEntries.filter((expense) => {
+          if (expense.legNo !== undefined && expense.legNo !== null) {
+            return Number(expense.legNo) === Number(leg.legNo);
+          }
 
-        let fuel = 0;
+          // Legacy expenses without legNo
+          if (driverLegs.length === 1) {
+            return true;
+          }
+
+          // Assign unscoped expenses only once
+          return legIndex === 0;
+        });
+
         let loading = 0;
         let unloading = 0;
-        let parking = 0;
-        let repair = 0;
-        let miscellaneous = 0;
-
-        // ------------------------------------------
-        // FIND EXPENSES FOR THIS LEG
-        // ------------------------------------------
-
-        const legExpenseEntries =
-          expenseEntries.filter((expense) => {
-            // If expense has legNo, it must match
-            // this leg.
-            if (
-              expense.legNo !== undefined &&
-              expense.legNo !== null
-            ) {
-              return (
-                Number(expense.legNo) ===
-                Number(leg.legNo)
-              );
-            }
-
-            // Existing old records don't have legNo.
-            //
-            // For a single-leg trip, include them.
-            //
-            // For a multi-leg trip, unassigned expenses
-            // cannot safely be duplicated across legs.
-            if (driverLegs.length === 1) {
-              return true;
-            }
-
-            // For multi-leg trips, only assign
-            // unscoped expenses to the first matching
-            // driver leg.
-            return legIndex === 0;
-          });
-
-        // ------------------------------------------
-        // PROCESS EXPENSES
-        // ------------------------------------------
+        let PC = 0;
 
         for (const expense of legExpenseEntries) {
-          const amount = Number(
-            expense.amount || 0,
-          );
+          const amount = Number(expense.amount || 0);
 
           switch (
-            String(
-              expense.expenseType || "",
-            ).toLowerCase()
+            String(expense.expenseType || "").toLowerCase()
           ) {
-            case "fuel":
-              fuel += amount;
-              break;
-
             case "loading":
               loading += amount;
               break;
@@ -1393,16 +1278,8 @@ exports.getDriverSettlement = async (req, res) => {
               unloading += amount;
               break;
 
-            case "parking":
-              parking += amount;
-              break;
-
-            case "repair":
-              repair += amount;
-              break;
-
-            case "miscellaneous":
-              miscellaneous += amount;
+            case "pc":
+              PC += amount;
               break;
 
             default:
@@ -1410,62 +1287,30 @@ exports.getDriverSettlement = async (req, res) => {
           }
         }
 
-        // ------------------------------------------
-        // ACTUAL EXPENSE
-        // ------------------------------------------
-
+        // Actual expenses paid by the driver
         const actualExpense =
-          PC +
-          weighbridge +
-          fuel +
-          loading +
-          unloading +
-          parking +
-          repair +
-          miscellaneous;
+          loading + unloading + PC + weighbridge;
 
-        // ------------------------------------------
-        // OFFICE PAY / DRIVER RETURN
-        // ------------------------------------------
+        // Latest driver settlement formula
+        const remainingSalary = driverSalary - driverAdvance;
 
-        let officePay = 0;
-        let driverReturn = 0;
+        const officePay = remainingSalary + actualExpense;
 
-        if (actualExpense > driverAdvance) {
-          officePay =
-            actualExpense -
-            driverAdvance;
-        } else {
-          driverReturn =
-            driverAdvance -
-            actualExpense;
-        }
-
-        // ------------------------------------------
-        // ADD TRIP TOTALS
-        // ------------------------------------------
-
+        // Trip totals
         tripDriverSalary += driverSalary;
         tripAdvance += driverAdvance;
         tripExpense += actualExpense;
         tripOfficeShouldPay += officePay;
-        tripDriverShouldReturn += driverReturn;
 
-        // ------------------------------------------
-        // LEG RESPONSE
-        // ------------------------------------------
-
+        // Leg response
         legs.push({
           legNo: leg.legNo,
 
           from: leg.from || null,
           to: leg.to || null,
 
-          driver1:
-            leg.driver1 || null,
-
-          driver2:
-            leg.driver2 || null,
+          driver1: leg.driver1 || null,
+          driver2: leg.driver2 || null,
 
           driverSalary,
 
@@ -1474,252 +1319,121 @@ exports.getDriverSettlement = async (req, res) => {
           ),
 
           driverAdvanceEntries,
-
           driverAdvance,
 
-          PC,
+          expenses: {
+            loading,
+            unloading,
+            PC,
+            weighbridge,
+            totalExpense: actualExpense,
+          },
 
-          weighbridge,
-
-          fuel,
-
-          loading,
-
-          unloading,
-
-          parking,
-
-          repair,
-
-          miscellaneous,
-
-          actualExpense,
-
-          officePay,
-
-          driverReturn,
+          remainingSalary,
+          officeShouldPay: officePay,
 
           legStatus: leg.legStatus,
         });
       }
 
-      // ==========================================
-      // DRIVER PAYABLE FOR THIS TRIP
-      // ==========================================
-
-      const tripDriverPayable = Math.max(
-        tripDriverSalary -
-          tripAdvance -
-          tripExpense,
-        0,
-      );
-
-      // ==========================================
-      // ADD GLOBAL TOTALS
-      // ==========================================
+      // Trip totals
+      tripDriverSalary = Number(tripDriverSalary.toFixed(2));
+      tripAdvance = Number(tripAdvance.toFixed(2));
+      tripExpense = Number(tripExpense.toFixed(2));
+      tripOfficeShouldPay = Number(tripOfficeShouldPay.toFixed(2));
 
       totalDriverSalary += tripDriverSalary;
-
       totalAdvance += tripAdvance;
-
       totalExpense += tripExpense;
-
-      totalOfficeShouldPay +=
-        tripOfficeShouldPay;
-
-      totalDriverShouldReturn +=
-        tripDriverShouldReturn;
-
-      // ==========================================
-      // TRIP RESPONSE
-      // ==========================================
+      totalOfficeShouldPay += tripOfficeShouldPay;
 
       settlementTrips.push({
         tripId: trip._id,
-
-        tripNo:
-          trip.tripNo || null,
-
-        vehicleId:
-          trip.vehicleId || null,
-
-        vehicleNo:
-          trip.vehicleNo || null,
-
-        journeyType:
-          trip.journeyType || null,
-
-        tripStatus:
-          trip.tripStatus || null,
+        tripNo: trip.tripNo || null,
+        vehicleId: trip.vehicleId || null,
+        vehicleNo: trip.vehicleNo || null,
+        journeyType: trip.journeyType || null,
+        tripStatus: trip.tripStatus || null,
 
         legs,
 
-        totalDriverSalary:
-          tripDriverSalary,
-
-        totalAdvance:
-          tripAdvance,
-
-        totalExpense:
-          tripExpense,
-
-        officeShouldPay:
-          tripOfficeShouldPay,
-
-        driverShouldReturn:
-          tripDriverShouldReturn,
-
-        driverPayable:
-          tripDriverPayable,
+        totalDriverSalary: tripDriverSalary,
+        totalAdvance: tripAdvance,
+        totalExpense: tripExpense,
+        officeShouldPay: tripOfficeShouldPay,
       });
     }
 
-    // ============================================
-    // TOTAL DRIVER PAYABLE
-    // ============================================
+    const round = (value) =>
+      Number(Number(value || 0).toFixed(2));
 
-    const calculatedTotalPayable = Math.max(
-      totalDriverSalary -
-        totalAdvance -
-        totalExpense,
-      0,
-    );
+    totalDriverSalary = round(totalDriverSalary);
+    totalAdvance = round(totalAdvance);
+    totalExpense = round(totalExpense);
+    totalOfficeShouldPay = round(totalOfficeShouldPay);
 
-    // ============================================
-    // IMPORTANT
-    //
-    // If settlement was already created, use the
-    // stored settlement total as the authoritative
-    // settlement amount.
-    //
-    // Otherwise use the calculated amount.
-    // ============================================
+    // Total payable follows the latest settlement formula
+    const totalPayable = Math.max(totalOfficeShouldPay, 0);
 
-    const totalPayable =
-      driverSettlement.totalPayable !==
-      undefined &&
-      driverSettlement.totalPayable !== null
-        ? Number(
-            driverSettlement.totalPayable,
-          )
-        : calculatedTotalPayable;
-
-    // ============================================
-    // SETTLED AMOUNT
-    // ============================================
-
-    const settledAmount =
-      existingSettledAmount;
-
-    // ============================================
-    // BALANCE
-    // ============================================
+    const settledAmount = existingSettledAmount;
 
     const balanceAmount = Math.max(
-      totalPayable -
-        settledAmount,
+      totalPayable - settledAmount,
       0,
     );
-
-    // ============================================
-    // STATUS
-    // ============================================
 
     let status = "Pending";
 
-    if (
-      totalPayable > 0 &&
-      settledAmount >= totalPayable
-    ) {
+    if (totalPayable > 0 && settledAmount >= totalPayable) {
       status = "Settled";
-    } else if (
-      settledAmount > 0 &&
-      settledAmount < totalPayable
-    ) {
+    } else if (settledAmount > 0 && settledAmount < totalPayable) {
       status = "Partial";
     }
 
-    // ============================================
-    // RESPONSE
-    // ============================================
-
     return res.status(200).json({
       success: true,
-
-      message:
-        "Driver settlement fetched successfully",
+      message: "Driver settlement fetched successfully",
 
       data: {
         driver: {
           _id: driver._id,
-
-          driverId:
-            driver.driverId,
-
-          userName:
-            driver.userName,
-
-          name:
-            driver.name,
-
-          mobile:
-            driver.mobile,
+          driverId: driver.driverId,
+          userName: driver.userName,
+          name: driver.name,
+          mobile: driver.mobile,
         },
 
         settlement: {
           totalPayable,
-
           settledAmount,
-
           balanceAmount,
-
           status,
 
           lastSettledAt:
-            driverSettlement.lastSettledAt ||
-            null,
+            driver.settlement?.lastSettledAt || null,
 
-          remarks:
-            driverSettlement.remarks ||
-            "",
+          remarks: driver.settlement?.remarks || "",
         },
 
         summary: {
-          totalTrips:
-            settlementTrips.length,
-
+          totalTrips: settlementTrips.length,
           totalDriverSalary,
-
           totalAdvance,
-
           totalExpense,
-
           totalOfficeShouldPay,
-
-          totalDriverShouldReturn,
-
-          totalDriverPayable:
-            totalPayable,
+          totalDriverPayable: totalPayable,
         },
 
-        trips:
-          settlementTrips,
+        trips: settlementTrips,
       },
     });
   } catch (error) {
-    console.error(
-      "getDriverSettlement error:",
-      error,
-    );
+    console.error("getDriverSettlement error:", error);
 
     return res.status(500).json({
       success: false,
-
-      message:
-        "Failed to fetch driver settlement",
-
-      error:
-        error.message,
+      message: "Failed to fetch driver settlement",
+      error: error.message,
     });
   }
 };
@@ -1731,14 +1445,15 @@ exports.getDriverSettlement = async (req, res) => {
 exports.settleDriverTrips = async (req, res) => {
   try {
     const { driverId } = req.params;
-
     const { amount, remarks } = req.body;
+    const businessId = req.user?.businessId;
 
-    const businessId = req.user.businessId;
-
-    // ============================================
-    // VALIDATE DRIVER ID
-    // ============================================
+    if (!businessId) {
+      return res.status(401).json({
+        success: false,
+        message: "Business authentication details are missing",
+      });
+    }
 
     if (!mongoose.Types.ObjectId.isValid(driverId)) {
       return res.status(400).json({
@@ -1746,10 +1461,6 @@ exports.settleDriverTrips = async (req, res) => {
         message: "Invalid driver ID",
       });
     }
-
-    // ============================================
-    // VALIDATE AMOUNT
-    // ============================================
 
     const settlementAmount = Number(amount);
 
@@ -1763,10 +1474,6 @@ exports.settleDriverTrips = async (req, res) => {
       });
     }
 
-    // ============================================
-    // FIND DRIVER
-    // ============================================
-
     const driver = await Driver.findOne({
       _id: driverId,
       businessId,
@@ -1779,17 +1486,10 @@ exports.settleDriverTrips = async (req, res) => {
       });
     }
 
-    // ============================================
-    // FIND COMPLETED TRIPS
-    //
-    // Driver must be assigned to a completed leg.
-    // ============================================
-
+    // Find completed trips assigned to this driver
     const trips = await Trip.find({
       businessId,
-
       tripStatus: "Completed",
-
       journeyLegs: {
         $elemMatch: {
           legStatus: "Completed",
@@ -1803,139 +1503,100 @@ exports.settleDriverTrips = async (req, res) => {
       .sort({ createdAt: 1 })
       .lean();
 
-    // ============================================
-    // TOTAL CALCULATIONS
-    // ============================================
+    const tripIds = trips.map((trip) => trip._id);
+
+    // Fetch trip expenses
+    const expenses = tripIds.length
+      ? await TripExpense.find({
+          businessId,
+          tripId: { $in: tripIds },
+          expenseType: {
+            $in: ["Loading", "Unloading", "PC"],
+          },
+        }).lean()
+      : [];
 
     let totalDriverSalary = 0;
     let totalAdvance = 0;
     let totalExpense = 0;
     let totalOfficeShouldPay = 0;
-    let totalDriverShouldReturn = 0;
 
     const settlementTrips = [];
 
-    // ============================================
-    // PROCESS COMPLETED TRIPS
-    // ============================================
-
+    // Process completed trips
     for (const trip of trips) {
-      // --------------------------------------------
-      // FIND DRIVER'S COMPLETED LEGS
-      // --------------------------------------------
+      const driverLegs = (trip.journeyLegs || []).filter((leg) => {
+        const driver1 = leg.driver1?.toString();
+        const driver2 = leg.driver2?.toString();
 
-      const driverLegs = (trip.journeyLegs || []).filter(
-        (leg) => {
-          const driver1 = leg.driver1?.toString();
-          const driver2 = leg.driver2?.toString();
+        return (
+          leg.legStatus === "Completed" &&
+          (driver1 === driverId.toString() ||
+            driver2 === driverId.toString())
+        );
+      });
 
-          return (
-            leg.legStatus === "Completed" &&
-            (
-              driver1 === driverId.toString() ||
-              driver2 === driverId.toString()
-            )
-          );
-        },
-      );
-
-      if (!driverLegs.length) {
-        continue;
-      }
-
-      // --------------------------------------------
-      // TRIP TOTALS
-      // --------------------------------------------
+      if (!driverLegs.length) continue;
 
       let tripDriverSalary = 0;
       let tripAdvance = 0;
       let tripExpense = 0;
       let tripOfficeShouldPay = 0;
-      let tripDriverShouldReturn = 0;
 
       const legs = [];
 
-      // ============================================
-      // PROCESS EACH DRIVER LEG
-      // ============================================
+      const tripExpenseEntries = expenses.filter(
+        (expense) =>
+          expense.tripId.toString() === trip._id.toString(),
+      );
 
-      for (const leg of driverLegs) {
-        // ------------------------------------------
-        // DRIVER SALARY
-        // ------------------------------------------
+      // Process each driver leg
+      for (let legIndex = 0; legIndex < driverLegs.length; legIndex++) {
+        const leg = driverLegs[legIndex];
 
-        const driverSalary = Number(
-          leg.driverSalary || 0,
-        );
+        // Driver salary
+        const driverSalary = Number(leg.driverSalary || 0);
 
-        // ------------------------------------------
-        // DRIVER ADVANCE
-        //
-        // driverAdvance is an array
-        // ------------------------------------------
-
-        const driverAdvanceEntries = Array.isArray(
-          leg.driverAdvance,
-        )
+        // Driver advance history
+        const driverAdvanceEntries = Array.isArray(leg.driverAdvance)
           ? leg.driverAdvance
           : [];
 
         const driverAdvance = driverAdvanceEntries.reduce(
-          (sum, advance) =>
-            sum + Number(advance.amount || 0),
+          (sum, advance) => sum + Number(advance.amount || 0),
           0,
         );
 
-        // ------------------------------------------
-        // DIRECT LEG EXPENSES
-        // ------------------------------------------
-
-        const PC = Number(
-          leg.PC?.amount || 0,
-        );
-
+        // Weighbridge expense
         const weighbridge = Number(
           leg.weighbridge?.weighbridgeFee || 0,
         );
 
-        let fuel = 0;
-        let loading = 0;
-        let unloading = 0;
-        let parking = 0;
-        let repair = 0;
-        let miscellaneous = 0;
-
-        // ------------------------------------------
-        // TRIP EXPENSE ENTRIES
-        // ------------------------------------------
-
-        const expenseEntries = Array.isArray(
-          trip.totalExpenseEntries,
-        )
-          ? trip.totalExpenseEntries
-          : [];
-
-        for (const expense of expenseEntries) {
-          // If expense has legNo,
-          // only include matching leg.
-          if (
-            expense.legNo !== undefined &&
-            Number(expense.legNo) !== Number(leg.legNo)
-          ) {
-            continue;
+        // Find expenses belonging to this leg
+        const legExpenseEntries = tripExpenseEntries.filter((expense) => {
+          if (expense.legNo !== undefined && expense.legNo !== null) {
+            return Number(expense.legNo) === Number(leg.legNo);
           }
 
-          const expenseAmount = Number(
-            expense.amount || 0,
-          );
+          // Legacy expenses without legNo
+          if (driverLegs.length === 1) {
+            return true;
+          }
+
+          // Assign unscoped expenses only once
+          return legIndex === 0;
+        });
+
+        let loading = 0;
+        let unloading = 0;
+        let PC = 0;
+
+        for (const expense of legExpenseEntries) {
+          const expenseAmount = Number(expense.amount || 0);
 
           switch (
             String(expense.expenseType || "").toLowerCase()
           ) {
-            case "fuel":
-              fuel += expenseAmount;
-              break;
-
             case "loading":
               loading += expenseAmount;
               break;
@@ -1944,16 +1605,8 @@ exports.settleDriverTrips = async (req, res) => {
               unloading += expenseAmount;
               break;
 
-            case "parking":
-              parking += expenseAmount;
-              break;
-
-            case "repair":
-              repair += expenseAmount;
-              break;
-
-            case "miscellaneous":
-              miscellaneous += expenseAmount;
+            case "pc":
+              PC += expenseAmount;
               break;
 
             default:
@@ -1961,58 +1614,27 @@ exports.settleDriverTrips = async (req, res) => {
           }
         }
 
-        // ------------------------------------------
-        // ACTUAL EXPENSE
-        // ------------------------------------------
-
+        // Actual expenses paid by the driver
         const actualExpense =
-          PC +
-          weighbridge +
-          fuel +
-          loading +
-          unloading +
-          parking +
-          repair +
-          miscellaneous;
+          loading + unloading + PC + weighbridge;
 
-        // ------------------------------------------
-        // OFFICE PAY / DRIVER RETURN
-        // ------------------------------------------
+        // Latest driver settlement formula
+        const remainingSalary = driverSalary - driverAdvance;
 
-        let officePay = 0;
-        let driverReturn = 0;
+        const officePay = remainingSalary + actualExpense;
 
-        if (actualExpense > driverAdvance) {
-          officePay =
-            actualExpense - driverAdvance;
-        } else {
-          driverReturn =
-            driverAdvance - actualExpense;
-        }
-
-        // ------------------------------------------
-        // ADD TRIP TOTALS
-        // ------------------------------------------
-
+        // Trip totals
         tripDriverSalary += driverSalary;
-
         tripAdvance += driverAdvance;
-
         tripExpense += actualExpense;
-
         tripOfficeShouldPay += officePay;
 
-        tripDriverShouldReturn += driverReturn;
-
-        // ------------------------------------------
-        // LEG RESPONSE
-        // ------------------------------------------
-
+        // Leg response
         legs.push({
           legNo: leg.legNo,
 
-          from: leg.from,
-          to: leg.to,
+          from: leg.from || null,
+          to: leg.to || null,
 
           driver1: leg.driver1 || null,
           driver2: leg.driver2 || null,
@@ -2024,123 +1646,71 @@ exports.settleDriverTrips = async (req, res) => {
           ),
 
           driverAdvanceEntries,
-
           driverAdvance,
 
-          PC,
-          weighbridge,
-          fuel,
-          loading,
-          unloading,
-          parking,
-          repair,
-          miscellaneous,
+          expenses: {
+            loading,
+            unloading,
+            PC,
+            weighbridge,
+            totalExpense: actualExpense,
+          },
 
-          actualExpense,
-
-          officePay,
-
-          driverReturn,
+          remainingSalary,
+          officeShouldPay: officePay,
 
           legStatus: leg.legStatus,
         });
       }
 
-      // ============================================
-      // DRIVER PAYABLE FOR THIS TRIP
-      //
-      // Salary - Advance - Expense
-      // ============================================
-
-      const tripDriverPayable = Math.max(
-        tripDriverSalary -
-          tripAdvance -
-          tripExpense,
-        0,
-      );
-
-      // ============================================
-      // ADD TO DRIVER TOTALS
-      // ============================================
+      // Trip totals
+      tripDriverSalary = Number(tripDriverSalary.toFixed(2));
+      tripAdvance = Number(tripAdvance.toFixed(2));
+      tripExpense = Number(tripExpense.toFixed(2));
+      tripOfficeShouldPay = Number(tripOfficeShouldPay.toFixed(2));
 
       totalDriverSalary += tripDriverSalary;
-
       totalAdvance += tripAdvance;
-
       totalExpense += tripExpense;
-
       totalOfficeShouldPay += tripOfficeShouldPay;
-
-      totalDriverShouldReturn +=
-        tripDriverShouldReturn;
-
-      // ============================================
-      // STORE TRIP CALCULATION
-      // ============================================
 
       settlementTrips.push({
         tripId: trip._id,
-
         tripNo: trip.tripNo || null,
-
         vehicleId: trip.vehicleId || null,
-
         vehicleNo: trip.vehicleNo || null,
-
         journeyType: trip.journeyType || null,
 
         legs,
 
         totalDriverSalary: tripDriverSalary,
-
         totalAdvance: tripAdvance,
-
         totalExpense: tripExpense,
-
         officeShouldPay: tripOfficeShouldPay,
-
-        driverShouldReturn:
-          tripDriverShouldReturn,
-
-        driverPayable: tripDriverPayable,
       });
     }
 
-    // ============================================
-    // TOTAL DRIVER PAYABLE
-    //
-    // Salary - Advance - Expense
-    // ============================================
+    const round = (value) =>
+      Number(Number(value || 0).toFixed(2));
 
-    const totalPayable = Math.max(
-      totalDriverSalary -
-        totalAdvance -
-        totalExpense,
-      0,
-    );
+    totalDriverSalary = round(totalDriverSalary);
+    totalAdvance = round(totalAdvance);
+    totalExpense = round(totalExpense);
+    totalOfficeShouldPay = round(totalOfficeShouldPay);
 
-    // ============================================
-    // EXISTING SETTLEMENT
-    // ============================================
+    // Total payable follows the latest settlement formula
+    const totalPayable = Math.max(totalOfficeShouldPay, 0);
 
+    // Previous settlement
     const previousSettledAmount = Number(
       driver.settlement?.settledAmount || 0,
     );
 
-    // ============================================
-    // CURRENT OUTSTANDING BALANCE
-    // ============================================
-
+    // Outstanding balance
     const currentBalance = Math.max(
-      totalPayable -
-        previousSettledAmount,
+      totalPayable - previousSettledAmount,
       0,
     );
-
-    // ============================================
-    // CHECK WHETHER ANYTHING IS AVAILABLE
-    // TO SETTLE
-    // ============================================
 
     if (currentBalance <= 0) {
       return res.status(400).json({
@@ -2154,186 +1724,102 @@ exports.settleDriverTrips = async (req, res) => {
       });
     }
 
-    // ============================================
-    // PREVENT OVER SETTLEMENT
-    // ============================================
-
+    // Prevent over settlement
     if (settlementAmount > currentBalance) {
       return res.status(400).json({
         success: false,
-
         message:
           "Settlement amount cannot be greater than driver's outstanding balance",
-
         data: {
           totalPayable,
-
-          alreadySettled:
-            previousSettledAmount,
-
+          alreadySettled: previousSettledAmount,
           currentBalance,
-
-          requestedAmount:
-            settlementAmount,
+          requestedAmount: settlementAmount,
         },
       });
     }
 
-    // ============================================
-    // NEW SETTLED AMOUNT
-    // ============================================
-
+    // New settled amount
     const newSettledAmount =
-      previousSettledAmount +
-      settlementAmount;
+      previousSettledAmount + settlementAmount;
 
-    // ============================================
-    // NEW BALANCE
-    // ============================================
-
+    // New balance
     const newBalanceAmount = Math.max(
-      totalPayable -
-        newSettledAmount,
+      totalPayable - newSettledAmount,
       0,
     );
 
-    // ============================================
-    // NEW STATUS
-    // ============================================
-
+    // New status
     let newStatus = "Pending";
 
-    if (
-      newSettledAmount >=
-      totalPayable
-    ) {
+    if (newSettledAmount >= totalPayable) {
       newStatus = "Settled";
-    } else if (
-      newSettledAmount > 0
-    ) {
+    } else if (newSettledAmount > 0) {
       newStatus = "Partial";
     }
 
-    // ============================================
-    // UPDATE DRIVER SETTLEMENT
-    // ============================================
-
+    // Update driver settlement
     if (!driver.settlement) {
       driver.settlement = {};
     }
 
-    driver.settlement.totalPayable =
-      totalPayable;
-
-    driver.settlement.settledAmount =
-      newSettledAmount;
-
-    driver.settlement.balanceAmount =
-      newBalanceAmount;
-
-    driver.settlement.status =
-      newStatus;
-
-    driver.settlement.lastSettledAt =
-      new Date();
+    driver.settlement.totalPayable = totalPayable;
+    driver.settlement.settledAmount = newSettledAmount;
+    driver.settlement.balanceAmount = newBalanceAmount;
+    driver.settlement.status = newStatus;
+    driver.settlement.lastSettledAt = new Date();
 
     if (remarks !== undefined) {
-      driver.settlement.remarks =
-        remarks;
+      driver.settlement.remarks = remarks;
     }
 
-    // ============================================
-    // SAVE CALCULATION HISTORY
-    // ============================================
-
-    driver.settlement.trips =
-      settlementTrips;
+    // Save calculation history
+    driver.settlement.trips = settlementTrips;
 
     driver.markModified("settlement");
 
-    // ============================================
-    // SAVE DRIVER
-    // ============================================
-
     await driver.save();
-
-    // ============================================
-    // RESPONSE
-    // ============================================
 
     return res.status(200).json({
       success: true,
-
-      message:
-        "Driver settlement completed successfully",
+      message: "Driver settlement completed successfully",
 
       data: {
         driverId: driver._id,
-
-        driverCode:
-          driver.driverId,
-
-        // ----------------------------------------
-        // SETTLEMENT
-        // ----------------------------------------
+        driverCode: driver.driverId,
 
         totalPayable,
 
         previousSettledAmount,
 
-        settledAmount:
-          settlementAmount,
+        settledAmount: settlementAmount,
 
-        totalSettledAmount:
-          newSettledAmount,
+        totalSettledAmount: newSettledAmount,
 
-        balanceAmount:
-          newBalanceAmount,
+        balanceAmount: newBalanceAmount,
 
-        status:
-          newStatus,
+        status: newStatus,
 
-        lastSettledAt:
-          driver.settlement.lastSettledAt,
+        lastSettledAt: driver.settlement.lastSettledAt,
 
-        remarks:
-          driver.settlement.remarks || "",
-
-        // ----------------------------------------
-        // SUMMARY
-        // ----------------------------------------
+        remarks: driver.settlement.remarks || "",
 
         summary: {
-          totalTrips:
-            settlementTrips.length,
-
+          totalTrips: settlementTrips.length,
           totalDriverSalary,
-
           totalAdvance,
-
           totalExpense,
-
           totalOfficeShouldPay,
-
-          totalDriverShouldReturn,
-
-          totalDriverPayable:
-            totalPayable,
+          totalDriverPayable: totalPayable,
         },
       },
     });
   } catch (error) {
-    console.error(
-      "settleDriverTrips error:",
-      error,
-    );
+    console.error("settleDriverTrips error:", error);
 
     return res.status(500).json({
       success: false,
-
-      message:
-        "Failed to settle driver trips",
-
+      message: "Failed to settle driver trips",
       error: error.message,
     });
   }

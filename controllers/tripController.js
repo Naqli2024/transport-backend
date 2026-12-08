@@ -5368,89 +5368,94 @@ exports.getTripLedger = async (req, res) => {
       });
     }
 
-    const round = (value) => Number(Number(value || 0).toFixed(2));
+    const round = (value) =>
+      Number(Number(value || 0).toFixed(2));
 
     /* -----------------------------------------
        Fuel
+       Maintained separately from trip expenses
     ------------------------------------------ */
 
     const fuelCost = Number(trip.totalFuelCost || 0);
-
     const fuelQuantity = Number(trip.totalFuelQuantity || 0);
-
     const totalFuelEntries = Number(trip.totalFuelEntries || 0);
 
     /* -----------------------------------------
        Trip Expenses
+       Only Loading, Unloading and PC
     ------------------------------------------ */
 
     const expenses = await TripExpense.find({
       businessId,
       tripId,
+      expenseType: {
+        $in: ["Loading", "Unloading", "PC"],
+      },
     }).lean();
 
     const getExpense = (type) =>
       expenses
         .filter((expense) => expense.expenseType === type)
-        .reduce((sum, expense) => sum + Number(expense.amount || 0), 0);
+        .reduce(
+          (sum, expense) => sum + Number(expense.amount || 0),
+          0,
+        );
 
     const loadingExpense = getExpense("Loading");
-
     const unloadingExpense = getExpense("Unloading");
-
-    const parkingExpense = getExpense("Parking");
-
-    const repairExpense = getExpense("Repair");
-
-    const miscellaneousExpense = getExpense("Miscellaneous");
+    const parkingExpense = getExpense("PC");
 
     /* -----------------------------------------
        Weighbridge
-       Now stored inside each journey leg
+       Stored inside each journey leg
     ------------------------------------------ */
 
     const weighbridgeExpense = trip.journeyLegs.reduce(
-      (sum, leg) => sum + Number(leg.weighbridge?.weighbridgeFee || 0),
+      (sum, leg) =>
+        sum + Number(leg.weighbridge?.weighbridgeFee || 0),
       0,
     );
 
     /* -----------------------------------------
        Driver Advance
-       Now an array inside every journey leg
+       Array inside every journey leg
     ------------------------------------------ */
 
-    const driverAdvance = trip.journeyLegs.reduce((tripTotal, leg) => {
-      const legAdvance = Array.isArray(leg.driverAdvance)
-        ? leg.driverAdvance.reduce(
-            (sum, item) => sum + Number(item.amount || 0),
-            0,
-          )
-        : 0;
+    const driverAdvance = trip.journeyLegs.reduce(
+      (tripTotal, leg) => {
+        const legAdvance = Array.isArray(leg.driverAdvance)
+          ? leg.driverAdvance.reduce(
+              (sum, item) =>
+                sum + Number(item.amount || 0),
+              0,
+            )
+          : 0;
 
-      return tripTotal + legAdvance;
-    }, 0);
-
-    /* -----------------------------------------
-       Freight
-       Now per journey leg
-    ------------------------------------------ */
-
-    const freightAmount = trip.journeyLegs.reduce(
-      (sum, leg) => sum + Number(leg.estimatedFreightAmount || 0),
+        return tripTotal + legAdvance;
+      },
       0,
     );
 
     /* -----------------------------------------
-       Total Expense
+       Freight
+       Per journey leg
+    ------------------------------------------ */
+
+    const freightAmount = trip.journeyLegs.reduce(
+      (sum, leg) =>
+        sum + Number(leg.estimatedFreightAmount || 0),
+      0,
+    );
+
+    /* -----------------------------------------
+       Total Trip Expense
+       Fuel, Repair and Miscellaneous excluded
     ------------------------------------------ */
 
     const totalExpense =
-      fuelCost +
       loadingExpense +
       unloadingExpense +
       parkingExpense +
-      repairExpense +
-      miscellaneousExpense +
       weighbridgeExpense;
 
     /* -----------------------------------------
@@ -5461,41 +5466,69 @@ exports.getTripLedger = async (req, res) => {
 
     /* -----------------------------------------
        Driver Settlement
+
+       Fixed Salary - Advance + Trip Expenses
     ------------------------------------------ */
 
-    let officeShouldPayDriver = 0;
-    let driverShouldReturn = 0;
+    const driverSalary = Number(trip.driverSalary || 0);
 
-    if (totalExpense > driverAdvance) {
-      officeShouldPayDriver = totalExpense - driverAdvance;
-    } else {
-      driverShouldReturn = driverAdvance - totalExpense;
-    }
+    const remainingSalary = driverSalary - driverAdvance;
+
+    const officeShouldPay =
+      remainingSalary + totalExpense;
 
     /* -----------------------------------------
        Leg-wise Ledger
     ------------------------------------------ */
 
     const legs = trip.journeyLegs.map((leg) => {
-      const legFreight = Number(leg.estimatedFreightAmount || 0);
+      const legFreight = Number(
+        leg.estimatedFreightAmount || 0,
+      );
 
       const legAdvance = Array.isArray(leg.driverAdvance)
         ? leg.driverAdvance.reduce(
-            (sum, item) => sum + Number(item.amount || 0),
+            (sum, item) =>
+              sum + Number(item.amount || 0),
             0,
           )
         : 0;
 
-      const legWeighbridge = Number(leg.weighbridge?.weighbridgeFee || 0);
+      const legWeighbridge = Number(
+        leg.weighbridge?.weighbridgeFee || 0,
+      );
 
       const legExpenses = expenses.filter(
-        (expense) => Number(expense.legNo) === Number(leg.legNo),
+        (expense) =>
+          Number(expense.legNo) === Number(leg.legNo),
       );
 
-      const legExpenseTotal = legExpenses.reduce(
-        (sum, expense) => sum + Number(expense.amount || 0),
-        0,
-      );
+      const legLoading = legExpenses
+        .filter((e) => e.expenseType === "Loading")
+        .reduce(
+          (sum, e) => sum + Number(e.amount || 0),
+          0,
+        );
+
+      const legUnloading = legExpenses
+        .filter((e) => e.expenseType === "Unloading")
+        .reduce(
+          (sum, e) => sum + Number(e.amount || 0),
+          0,
+        );
+
+      const legPC = legExpenses
+        .filter((e) => e.expenseType === "PC")
+        .reduce(
+          (sum, e) => sum + Number(e.amount || 0),
+          0,
+        );
+
+      const legExpenseTotal =
+        legLoading +
+        legUnloading +
+        legPC +
+        legWeighbridge;
 
       return {
         legNo: leg.legNo,
@@ -5529,16 +5562,23 @@ exports.getTripLedger = async (req, res) => {
         },
 
         expenses: {
-          driverAdvance: round(legAdvance),
-
-          tripExpenses: round(legExpenseTotal),
-
+          loadingExpense: round(legLoading),
+          unloadingExpense: round(legUnloading),
+          parkingExpense: round(legPC),
           weighbridgeExpense: round(legWeighbridge),
+
+          totalExpense: round(legExpenseTotal),
+
+          // driverAdvance: round(legAdvance),
         },
 
         driverAdvanceHistory: leg.driverAdvance || [],
       };
     });
+
+    /* -----------------------------------------
+       Final Response
+    ------------------------------------------ */
 
     return res.status(200).json({
       success: true,
@@ -5559,47 +5599,46 @@ exports.getTripLedger = async (req, res) => {
           freightAmount: round(freightAmount),
         },
 
-        expenses: {
-          driverAdvance: round(driverAdvance),
-
+        // Fuel is separate
+        fuel: {
           fuelCost: round(fuelCost),
-
           fuelQuantity,
-
           totalFuelEntries,
+        },
 
+        // All expenses across all journey legs
+        expenses: {
           loadingExpense: round(loadingExpense),
-
           unloadingExpense: round(unloadingExpense),
-
           parkingExpense: round(parkingExpense),
-
-          repairExpense: round(repairExpense),
-
-          miscellaneousExpense: round(miscellaneousExpense),
-
           weighbridgeExpense: round(weighbridgeExpense),
+
+          totalExpense: round(totalExpense),
+
+          driverAdvance: round(driverAdvance),
         },
 
         summary: {
           totalExpense: round(totalExpense),
-
           profit: round(profit),
         },
 
         driverSettlement: {
+          driverSalary: round(driverSalary),
+
           advanceGiven: round(driverAdvance),
+
+          remainingSalary: round(remainingSalary),
 
           actualExpense: round(totalExpense),
 
-          officeShouldPayDriver: round(officeShouldPayDriver),
-
-          driverShouldReturn: round(driverShouldReturn),
+          officeShouldPay: round(officeShouldPay),
         },
 
         legs,
       },
     });
+
   } catch (error) {
     console.error("getTripLedger error:", error);
 
@@ -5615,9 +5654,7 @@ exports.getLedgerDashboard = async (req, res) => {
   try {
     const businessId = req.user.businessId;
 
-    const trips = await Trip.find({
-      businessId,
-    }).lean();
+    const trips = await Trip.find({ businessId }).lean();
 
     const tripIds = trips.map((trip) => trip._id);
 
@@ -5625,15 +5662,12 @@ exports.getLedgerDashboard = async (req, res) => {
       tripIds.length > 0
         ? await TripExpense.find({
             businessId,
-            tripId: {
-              $in: tripIds,
-            },
+            tripId: { $in: tripIds },
           }).lean()
         : [];
 
     let freight = 0;
     let driverAdvance = 0;
-
     let fuel = 0;
 
     let loading = 0;
@@ -5641,26 +5675,28 @@ exports.getLedgerDashboard = async (req, res) => {
     let parking = 0;
     let repair = 0;
     let miscellaneous = 0;
-
     let weighbridge = 0;
 
+    let totalDriverSalary = 0;
+    let totalRemainingSalary = 0;
+    let totalActualExpense = 0;
     let officeShouldPay = 0;
-    let driverShouldReturn = 0;
+
+    const round = (value) =>
+      Number(Number(value || 0).toFixed(2));
 
     /* -----------------------------------------
        Trip + Leg totals
     ------------------------------------------ */
 
     trips.forEach((trip) => {
-      /*
-       * Freight is per leg
-       */
-      trip.journeyLegs.forEach((leg) => {
+      const legs = trip.journeyLegs || [];
+
+      legs.forEach((leg) => {
+        // Freight
         freight += Number(leg.estimatedFreightAmount || 0);
 
-        /*
-         * Driver advance is an array
-         */
+        // Driver advance
         if (Array.isArray(leg.driverAdvance)) {
           driverAdvance += leg.driverAdvance.reduce(
             (sum, item) => sum + Number(item.amount || 0),
@@ -5668,15 +5704,13 @@ exports.getLedgerDashboard = async (req, res) => {
           );
         }
 
-        /*
-         * Weighbridge is per leg
-         */
-        weighbridge += Number(leg.weighbridge?.weighbridgeFee || 0);
+        // Weighbridge
+        weighbridge += Number(
+          leg.weighbridge?.weighbridgeFee || 0,
+        );
       });
 
-      /*
-       * Fuel remains trip-level
-       */
+      // Fuel remains separate
       fuel += Number(trip.totalFuelCost || 0);
     });
 
@@ -5696,7 +5730,7 @@ exports.getLedgerDashboard = async (req, res) => {
           unloading += amount;
           break;
 
-        case "Parking":
+        case "PC":
           parking += amount;
           break;
 
@@ -5712,15 +5746,13 @@ exports.getLedgerDashboard = async (req, res) => {
 
     /* -----------------------------------------
        Total Expense
+       Same calculation as getTripLedger
     ------------------------------------------ */
 
     const totalExpense =
-      fuel +
       loading +
       unloading +
       parking +
-      repair +
-      miscellaneous +
       weighbridge;
 
     /* -----------------------------------------
@@ -5735,52 +5767,80 @@ exports.getLedgerDashboard = async (req, res) => {
     ------------------------------------------ */
 
     trips.forEach((trip) => {
-      let tripAdvance = 0;
+      const legs = trip.journeyLegs || [];
 
-      trip.journeyLegs.forEach((leg) => {
-        if (Array.isArray(leg.driverAdvance)) {
-          tripAdvance += leg.driverAdvance.reduce(
+      // Advance given for this trip
+      const tripAdvance = legs.reduce((total, leg) => {
+        if (!Array.isArray(leg.driverAdvance)) {
+          return total;
+        }
+
+        return (
+          total +
+          leg.driverAdvance.reduce(
             (sum, item) => sum + Number(item.amount || 0),
             0,
-          );
-        }
-      });
+          )
+        );
+      }, 0);
 
-      /*
-       * Fuel for this trip
-       */
-      const tripFuel = Number(trip.totalFuelCost || 0);
-
-      /*
-       * Trip expenses
-       */
+      // Only Loading, Unloading and PC expenses
       const tripExpenses = expenses.filter(
-        (expense) => expense.tripId.toString() === trip._id.toString(),
+        (expense) =>
+          expense.tripId.toString() === trip._id.toString(),
       );
 
-      const tripExpenseTotal = tripExpenses.reduce(
-        (sum, expense) => sum + Number(expense.amount || 0),
+      const tripLoading = tripExpenses
+        .filter((expense) => expense.expenseType === "Loading")
+        .reduce(
+          (sum, expense) => sum + Number(expense.amount || 0),
+          0,
+        );
+
+      const tripUnloading = tripExpenses
+        .filter((expense) => expense.expenseType === "Unloading")
+        .reduce(
+          (sum, expense) => sum + Number(expense.amount || 0),
+          0,
+        );
+
+      const tripPC = tripExpenses
+        .filter((expense) => expense.expenseType === "PC")
+        .reduce(
+          (sum, expense) => sum + Number(expense.amount || 0),
+          0,
+        );
+
+      // Weighbridge for this trip
+      const tripWeighbridge = legs.reduce(
+        (sum, leg) =>
+          sum + Number(leg.weighbridge?.weighbridgeFee || 0),
         0,
       );
+
+      const actualExpense =
+        tripLoading +
+        tripUnloading +
+        tripPC +
+        tripWeighbridge;
 
       /*
-       * Weighbridge for this trip
+       * Driver salary
+       * Assumption: salary is stored in trip.driverSalary
        */
-      const tripWeighbridge = trip.journeyLegs.reduce(
-        (sum, leg) => sum + Number(leg.weighbridge?.weighbridgeFee || 0),
-        0,
-      );
+      const tripDriverSalary = Number(trip.driverSalary || 0);
 
-      const actualExpense = tripFuel + tripExpenseTotal + tripWeighbridge;
+      const remainingSalary = tripDriverSalary - tripAdvance;
 
-      if (actualExpense > tripAdvance) {
-        officeShouldPay += actualExpense - tripAdvance;
-      } else {
-        driverShouldReturn += tripAdvance - actualExpense;
-      }
+      // Final amount office should pay after advance
+      const tripOfficeShouldPay =
+        remainingSalary + actualExpense;
+
+      totalDriverSalary += tripDriverSalary;
+      totalRemainingSalary += remainingSalary;
+      totalActualExpense += actualExpense;
+      officeShouldPay += tripOfficeShouldPay;
     });
-
-    const round = (value) => Number(Number(value || 0).toFixed(2));
 
     return res.status(200).json({
       success: true,
@@ -5791,8 +5851,6 @@ exports.getLedgerDashboard = async (req, res) => {
         },
 
         expenses: {
-          driverAdvance: round(driverAdvance),
-
           fuel: round(fuel),
 
           loading: round(loading),
@@ -5801,11 +5859,11 @@ exports.getLedgerDashboard = async (req, res) => {
 
           parking: round(parking),
 
+          weighbridge: round(weighbridge),
+
           repair: round(repair),
 
           miscellaneous: round(miscellaneous),
-
-          weighbridge: round(weighbridge),
         },
 
         summary: {
@@ -5815,11 +5873,13 @@ exports.getLedgerDashboard = async (req, res) => {
             (trip) => trip.tripStatus === "Completed",
           ).length,
 
-          closedTrips: trips.filter((trip) => trip.tripStatus === "Closed")
-            .length,
+          closedTrips: trips.filter(
+            (trip) => trip.tripStatus === "Closed",
+          ).length,
 
           runningTrips: trips.filter(
-            (trip) => !["Completed", "Closed"].includes(trip.tripStatus),
+            (trip) =>
+              !["Completed", "Closed"].includes(trip.tripStatus),
           ).length,
 
           totalExpense: round(totalExpense),
@@ -5828,9 +5888,15 @@ exports.getLedgerDashboard = async (req, res) => {
         },
 
         driverSettlement: {
-          officeShouldPay: round(officeShouldPay),
+          driverSalary: round(totalDriverSalary),
 
-          driverShouldReturn: round(driverShouldReturn),
+          advanceGiven: round(driverAdvance),
+
+          remainingSalary: round(totalRemainingSalary),
+
+          actualExpense: round(totalActualExpense),
+
+          officeShouldPay: round(officeShouldPay),
         },
       },
     });
