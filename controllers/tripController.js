@@ -34,6 +34,7 @@ exports.createTrip = async (req, res) => {
       vendorAmount,
       journeyType,
       journeyLegs,
+      tripCreatingDate,
     } = req.body;
 
     // =========================================================
@@ -59,6 +60,21 @@ exports.createTrip = async (req, res) => {
         success: false,
         message: "At least one journey leg is required",
       });
+    }
+
+    // =========================================================
+    // TRIP CREATING DATE VALIDATION
+    // =========================================================
+
+    if (tripCreatingDate) {
+      const parsedDate = new Date(tripCreatingDate);
+
+      if (isNaN(parsedDate.getTime())) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid tripCreatingDate",
+        });
+      }
     }
 
     // =========================================================
@@ -435,6 +451,10 @@ exports.createTrip = async (req, res) => {
 
       journeyType,
 
+      tripCreatingDate: tripCreatingDate
+        ? new Date(tripCreatingDate)
+        : undefined,
+
       currentLeg: 1,
 
       tripStatus: "Pre Trip Pending",
@@ -658,8 +678,7 @@ exports.updateTrip = async (req, res) => {
       if (trip.journeyType !== "Multi Leg") {
         return res.status(400).json({
           success: false,
-          message:
-            "Journey legs can only be added to Multi Leg trips",
+          message: "Journey legs can only be added to Multi Leg trips",
         });
       }
 
@@ -672,7 +691,7 @@ exports.updateTrip = async (req, res) => {
       }
 
       const allExistingLegsCompleted = trip.journeyLegs.every(
-        (leg) => leg.legStatus === "Completed"
+        (leg) => leg.legStatus === "Completed",
       );
 
       if (!allExistingLegsCompleted) {
@@ -712,10 +731,7 @@ exports.updateTrip = async (req, res) => {
     // ---------------------------------------------------------
     // 4. Update brokerAmount for an existing leg
     // ---------------------------------------------------------
-    if (
-      req.body.legNo !== undefined &&
-      req.body.brokerAmount !== undefined
-    ) {
+    if (req.body.legNo !== undefined && req.body.brokerAmount !== undefined) {
       const legNo = Number(req.body.legNo);
 
       if (!Number.isInteger(legNo) || legNo <= 0) {
@@ -725,9 +741,7 @@ exports.updateTrip = async (req, res) => {
         });
       }
 
-      const leg = trip.journeyLegs.find(
-        (item) => Number(item.legNo) === legNo
-      );
+      const leg = trip.journeyLegs.find((item) => Number(item.legNo) === legNo);
 
       if (!leg) {
         return res.status(404).json({
@@ -739,8 +753,7 @@ exports.updateTrip = async (req, res) => {
       if (!leg.brokerId) {
         return res.status(400).json({
           success: false,
-          message:
-            `brokerAmount can only be updated when brokerId exists for Leg ${legNo}`,
+          message: `brokerAmount can only be updated when brokerId exists for Leg ${legNo}`,
         });
       }
 
@@ -765,8 +778,7 @@ exports.updateTrip = async (req, res) => {
 
       return res.status(200).json({
         success: true,
-        message:
-          `Broker amount updated successfully for Leg ${legNo}`,
+        message: `Broker amount updated successfully for Leg ${legNo}`,
         data: {
           tripId: trip._id,
           tripNo: trip.tripNo,
@@ -780,10 +792,7 @@ exports.updateTrip = async (req, res) => {
     // ---------------------------------------------------------
     // 5. Add driver advance to an existing leg
     // ---------------------------------------------------------
-    if (
-      req.body.legNo !== undefined &&
-      req.body.driverAdvance !== undefined
-    ) {
+    if (req.body.legNo !== undefined && req.body.driverAdvance !== undefined) {
       const legNo = Number(req.body.legNo);
 
       if (!Number.isInteger(legNo) || legNo <= 0) {
@@ -793,9 +802,7 @@ exports.updateTrip = async (req, res) => {
         });
       }
 
-      const leg = trip.journeyLegs.find(
-        (item) => Number(item.legNo) === legNo
-      );
+      const leg = trip.journeyLegs.find((item) => Number(item.legNo) === legNo);
 
       if (!leg) {
         return res.status(404).json({
@@ -821,9 +828,7 @@ exports.updateTrip = async (req, res) => {
       }
 
       const advanceAmount = Number(advance.amount);
-      const advanceDate = advance.date
-        ? new Date(advance.date)
-        : new Date();
+      const advanceDate = advance.date ? new Date(advance.date) : new Date();
 
       if (isNaN(advanceDate.getTime())) {
         return res.status(400).json({
@@ -845,8 +850,7 @@ exports.updateTrip = async (req, res) => {
 
       return res.status(200).json({
         success: true,
-        message:
-          `Driver advance updated successfully for Leg ${legNo}`,
+        message: `Driver advance updated successfully for Leg ${legNo}`,
         data: {
           tripId: trip._id,
           tripNo: trip.tripNo,
@@ -879,8 +883,7 @@ exports.updateTrip = async (req, res) => {
         if (!leg.from || !leg.to) {
           return res.status(400).json({
             success: false,
-            message:
-              `From and To are required for Leg ${newLegNo}`,
+            message: `From and To are required for Leg ${newLegNo}`,
           });
         }
 
@@ -888,8 +891,7 @@ exports.updateTrip = async (req, res) => {
         if (!leg.customerId && !leg.brokerId) {
           return res.status(400).json({
             success: false,
-            message:
-              `Either customerId or brokerId is required for Leg ${newLegNo}`,
+            message: `Either customerId or brokerId is required for Leg ${newLegNo}`,
           });
         }
 
@@ -903,8 +905,7 @@ exports.updateTrip = async (req, res) => {
           if (!customer) {
             return res.status(400).json({
               success: false,
-              message:
-                `Customer not found for Leg ${newLegNo}`,
+              message: `Customer not found for Leg ${newLegNo}`,
             });
           }
         }
@@ -920,8 +921,7 @@ exports.updateTrip = async (req, res) => {
           if (!broker) {
             return res.status(400).json({
               success: false,
-              message:
-                `Active broker not found for Leg ${newLegNo}`,
+              message: `Active broker not found for Leg ${newLegNo}`,
             });
           }
         }
@@ -933,8 +933,7 @@ exports.updateTrip = async (req, res) => {
           if (!leg.brokerId) {
             return res.status(400).json({
               success: false,
-              message:
-                `brokerAmount can only be provided when brokerId exists for Leg ${newLegNo}`,
+              message: `brokerAmount can only be provided when brokerId exists for Leg ${newLegNo}`,
             });
           }
 
@@ -948,8 +947,7 @@ exports.updateTrip = async (req, res) => {
           ) {
             return res.status(400).json({
               success: false,
-              message:
-                `Invalid brokerAmount for Leg ${newLegNo}`,
+              message: `Invalid brokerAmount for Leg ${newLegNo}`,
             });
           }
         }
@@ -964,16 +962,14 @@ exports.updateTrip = async (req, res) => {
           if (!driver1) {
             return res.status(400).json({
               success: false,
-              message:
-                `Driver 1 not found for Leg ${newLegNo}`,
+              message: `Driver 1 not found for Leg ${newLegNo}`,
             });
           }
 
           if (driver1.availableStatus !== "Available") {
             return res.status(400).json({
               success: false,
-              message:
-                `Driver 1 is not available for Leg ${newLegNo}. Current status: ${driver1.availableStatus}`,
+              message: `Driver 1 is not available for Leg ${newLegNo}. Current status: ${driver1.availableStatus}`,
             });
           }
         }
@@ -986,8 +982,7 @@ exports.updateTrip = async (req, res) => {
           ) {
             return res.status(400).json({
               success: false,
-              message:
-                `Driver 1 and Driver 2 cannot be the same for Leg ${newLegNo}`,
+              message: `Driver 1 and Driver 2 cannot be the same for Leg ${newLegNo}`,
             });
           }
 
@@ -999,16 +994,14 @@ exports.updateTrip = async (req, res) => {
           if (!driver2) {
             return res.status(400).json({
               success: false,
-              message:
-                `Driver 2 not found for Leg ${newLegNo}`,
+              message: `Driver 2 not found for Leg ${newLegNo}`,
             });
           }
 
           if (driver2.availableStatus !== "Available") {
             return res.status(400).json({
               success: false,
-              message:
-                `Driver 2 is not available for Leg ${newLegNo}. Current status: ${driver2.availableStatus}`,
+              message: `Driver 2 is not available for Leg ${newLegNo}. Current status: ${driver2.availableStatus}`,
             });
           }
         }
@@ -1022,8 +1015,7 @@ exports.updateTrip = async (req, res) => {
           if (!Number.isFinite(driverSalary) || driverSalary < 0) {
             return res.status(400).json({
               success: false,
-              message:
-                `Invalid driverSalary for Leg ${newLegNo}`,
+              message: `Invalid driverSalary for Leg ${newLegNo}`,
             });
           }
         }
@@ -1031,15 +1023,11 @@ exports.updateTrip = async (req, res) => {
         // Driver advance validation
         let driverAdvance = [];
 
-        if (
-          leg.driverAdvance !== undefined &&
-          leg.driverAdvance !== null
-        ) {
+        if (leg.driverAdvance !== undefined && leg.driverAdvance !== null) {
           if (!Array.isArray(leg.driverAdvance)) {
             return res.status(400).json({
               success: false,
-              message:
-                `driverAdvance must be an array for Leg ${newLegNo}`,
+              message: `driverAdvance must be an array for Leg ${newLegNo}`,
             });
           }
 
@@ -1054,8 +1042,7 @@ exports.updateTrip = async (req, res) => {
             ) {
               return res.status(400).json({
                 success: false,
-                message:
-                  `Invalid driver advance amount for Leg ${newLegNo}`,
+                message: `Invalid driver advance amount for Leg ${newLegNo}`,
               });
             }
 
@@ -1065,8 +1052,7 @@ exports.updateTrip = async (req, res) => {
               if (isNaN(advanceDate.getTime())) {
                 return res.status(400).json({
                   success: false,
-                  message:
-                    `Invalid driver advance date for Leg ${newLegNo}`,
+                  message: `Invalid driver advance date for Leg ${newLegNo}`,
                 });
               }
             }
@@ -1074,9 +1060,7 @@ exports.updateTrip = async (req, res) => {
 
           driverAdvance = leg.driverAdvance.map((advance) => ({
             amount: Number(advance.amount),
-            ...(advance.date
-              ? { date: new Date(advance.date) }
-              : {}),
+            ...(advance.date ? { date: new Date(advance.date) } : {}),
           }));
         }
 
@@ -1140,8 +1124,7 @@ exports.updateTrip = async (req, res) => {
           if (!trip.vehicleId) {
             return res.status(400).json({
               success: false,
-              message:
-                "No vehicle is assigned to this Own Fleet trip",
+              message: "No vehicle is assigned to this Own Fleet trip",
             });
           }
 
@@ -1168,7 +1151,7 @@ exports.updateTrip = async (req, res) => {
                 status: "Reserved",
                 currentTripId: trip._id,
               },
-            }
+            },
           );
 
           if (vehicleResult.matchedCount === 0) {
@@ -1178,8 +1161,7 @@ exports.updateTrip = async (req, res) => {
           if (!trip.vendorVehicleId) {
             return res.status(400).json({
               success: false,
-              message:
-                "No vendor vehicle is assigned to this trip",
+              message: "No vendor vehicle is assigned to this trip",
             });
           }
 
@@ -1195,21 +1177,18 @@ exports.updateTrip = async (req, res) => {
           }
 
           // Requires "Reserved" to exist in the VendorVehicle enum.
-          const vendorVehicleResult =
-            await VendorVehicle.updateOne(
-              { _id: trip.vendorVehicleId },
-              {
-                $set: {
-                  status: "Reserved",
-                  currentTripId: trip._id,
-                },
-              }
-            );
+          const vendorVehicleResult = await VendorVehicle.updateOne(
+            { _id: trip.vendorVehicleId },
+            {
+              $set: {
+                status: "Reserved",
+                currentTripId: trip._id,
+              },
+            },
+          );
 
           if (vendorVehicleResult.matchedCount === 0) {
-            throw new Error(
-              "Unable to reserve the assigned vendor vehicle"
-            );
+            throw new Error("Unable to reserve the assigned vendor vehicle");
           }
         } else {
           throw new Error("Invalid fleet source");
@@ -1222,7 +1201,7 @@ exports.updateTrip = async (req, res) => {
             newLegs
               .flatMap((leg) => [leg.driver1, leg.driver2])
               .filter(Boolean)
-              .map((driverId) => driverId.toString())
+              .map((driverId) => driverId.toString()),
           ),
         ];
 
@@ -1239,12 +1218,12 @@ exports.updateTrip = async (req, res) => {
                 currentTripId: trip._id,
               },
             },
-            { new: true }
+            { new: true },
           );
 
           if (!reservedDriver) {
             throw new Error(
-              `Driver ${driverId} is no longer Available. Please refresh and try again.`
+              `Driver ${driverId} is no longer Available. Please refresh and try again.`,
             );
           }
 
@@ -1278,7 +1257,7 @@ exports.updateTrip = async (req, res) => {
               $unset: {
                 currentTripId: 1,
               },
-            }
+            },
           );
         }
 
@@ -1291,8 +1270,7 @@ exports.updateTrip = async (req, res) => {
           };
 
           if (vehicleBefore.currentTripId) {
-            vehicleRestore.$set.currentTripId =
-              vehicleBefore.currentTripId;
+            vehicleRestore.$set.currentTripId = vehicleBefore.currentTripId;
           } else {
             vehicleRestore.$unset = { currentTripId: 1 };
           }
@@ -1304,7 +1282,7 @@ exports.updateTrip = async (req, res) => {
               currentTripId: trip._id,
               status: "Reserved",
             },
-            vehicleRestore
+            vehicleRestore,
           );
         }
 
@@ -1329,7 +1307,7 @@ exports.updateTrip = async (req, res) => {
               currentTripId: trip._id,
               status: "Reserved",
             },
-            vendorRestore
+            vendorRestore,
           );
         }
 
@@ -1349,7 +1327,7 @@ exports.updateTrip = async (req, res) => {
       } catch (inspectionError) {
         console.error(
           "Could not invalidate old post-trip inspection:",
-          inspectionError
+          inspectionError,
         );
       }
 
@@ -1365,7 +1343,7 @@ exports.updateTrip = async (req, res) => {
     // 10. Allowed normal trip fields
     // ---------------------------------------------------------
     const allowedTripFields = [
-      // Add explicitly editable fields here if required.
+       "tripCreatingDate",
     ];
 
     for (const field of allowedTripFields) {

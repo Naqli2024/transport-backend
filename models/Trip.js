@@ -590,6 +590,10 @@ const tripSchema = new mongoose.Schema(
     // TRIP DATES
     // =========================================================
 
+    tripCreatingDate: {
+      type: Date,
+    },
+
     completedAt: {
       type: Date,
     },
