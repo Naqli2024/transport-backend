@@ -1124,10 +1124,19 @@ exports.getCurrentTrip = async (req, res) => {
    DRIVER SETTLEMENT
 ========================================================= */
 
+
 exports.getDriverSettlement = async (req, res) => {
   try {
     const { driverId } = req.params;
     const businessId = req.user?.businessId;
+
+    const round = (value) =>
+      Number(Number(value || 0).toFixed(2));
+
+    const toNumber = (value) => {
+      const num = Number(value);
+      return Number.isFinite(num) ? num : 0;
+    };
 
     if (!businessId) {
       return res.status(401).json({
@@ -1174,19 +1183,17 @@ exports.getDriverSettlement = async (req, res) => {
 
     const tripIds = trips.map((trip) => trip._id);
 
-    // Fetch trip expenses
+    // Fetch all expenses for these trips.
+    // Expense type filtering is handled below.
     const expenses = tripIds.length
       ? await TripExpense.find({
           businessId,
           tripId: { $in: tripIds },
-          expenseType: {
-            $in: ["Loading", "Unloading", "PC"],
-          },
         }).lean()
       : [];
 
-    const existingSettledAmount = Number(
-      driver.settlement?.settledAmount || 0,
+    const existingSettledAmount = toNumber(
+      driver.settlement?.settledAmount
     );
 
     let totalDriverSalary = 0;
@@ -1198,16 +1205,20 @@ exports.getDriverSettlement = async (req, res) => {
 
     // Process each trip
     for (const trip of trips) {
-      const driverLegs = (trip.journeyLegs || []).filter((leg) => {
-        const driver1 = leg.driver1?.toString();
-        const driver2 = leg.driver2?.toString();
+      const driverLegs = (trip.journeyLegs || []).filter(
+        (leg) => {
+          const driver1 = leg.driver1?.toString();
+          const driver2 = leg.driver2?.toString();
 
-        return (
-          leg.legStatus === "Completed" &&
-          (driver1 === driverId.toString() ||
-            driver2 === driverId.toString())
-        );
-      });
+          return (
+            leg.legStatus === "Completed" &&
+            (
+              driver1 === driverId.toString() ||
+              driver2 === driverId.toString()
+            )
+          );
+        }
+      );
 
       if (!driverLegs.length) continue;
 
@@ -1218,57 +1229,71 @@ exports.getDriverSettlement = async (req, res) => {
 
       const legs = [];
 
+      // Get expenses belonging to this trip
       const tripExpenseEntries = expenses.filter(
         (expense) =>
-          expense.tripId.toString() === trip._id.toString(),
+          expense.tripId?.toString() === trip._id.toString()
       );
 
       // Process each driver leg
-      for (let legIndex = 0; legIndex < driverLegs.length; legIndex++) {
+      for (
+        let legIndex = 0;
+        legIndex < driverLegs.length;
+        legIndex++
+      ) {
         const leg = driverLegs[legIndex];
 
         // Driver salary
-        const driverSalary = Number(leg.driverSalary || 0);
+        const driverSalary = toNumber(leg.driverSalary);
 
         // Driver advance history
-        const driverAdvanceEntries = Array.isArray(leg.driverAdvance)
+        const driverAdvanceEntries = Array.isArray(
+          leg.driverAdvance
+        )
           ? leg.driverAdvance
           : [];
 
         const driverAdvance = driverAdvanceEntries.reduce(
-          (sum, advance) => sum + Number(advance.amount || 0),
-          0,
-        );
-
-        // Weighbridge expense
-        const weighbridge = Number(
-          leg.weighbridge?.weighbridgeFee || 0,
+          (sum, advance) =>
+            sum + toNumber(advance.amount),
+          0
         );
 
         // Find expenses belonging to this leg
-        const legExpenseEntries = tripExpenseEntries.filter((expense) => {
-          if (expense.legNo !== undefined && expense.legNo !== null) {
-            return Number(expense.legNo) === Number(leg.legNo);
-          }
+        const legExpenseEntries = tripExpenseEntries.filter(
+          (expense) => {
+            if (
+              expense.legNo !== undefined &&
+              expense.legNo !== null
+            ) {
+              return (
+                Number(expense.legNo) === Number(leg.legNo)
+              );
+            }
 
-          // Legacy expenses without legNo
-          if (driverLegs.length === 1) {
-            return true;
-          }
+            // Legacy expenses without legNo
+            if (driverLegs.length === 1) {
+              return true;
+            }
 
-          // Assign unscoped expenses only once
-          return legIndex === 0;
-        });
+            // Assign unscoped expenses only once
+            return legIndex === 0;
+          }
+        );
 
         let loading = 0;
         let unloading = 0;
         let PC = 0;
+        let weighbridgeExpense = 0;
 
+        // Calculate eligible expenses
         for (const expense of legExpenseEntries) {
-          const amount = Number(expense.amount || 0);
+          const amount = toNumber(expense.amount);
 
           switch (
-            String(expense.expenseType || "").toLowerCase()
+            String(expense.expenseType || "")
+              .trim()
+              .toLowerCase()
           ) {
             case "loading":
               loading += amount;
@@ -1282,21 +1307,48 @@ exports.getDriverSettlement = async (req, res) => {
               PC += amount;
               break;
 
+            case "weighbridge":
+              weighbridgeExpense += amount;
+              break;
+
+            // Fuel, Parking, Miscellaneous,
+            // Repair and other expenses excluded
             default:
               break;
           }
         }
 
-        // Actual expenses paid by the driver
-        const actualExpense =
-          loading + unloading + PC + weighbridge;
+        // Embedded weighbridge amount
+        const embeddedWeighbridge = toNumber(
+          leg.weighbridge?.weighbridgeFee
+        );
 
-        // Latest driver settlement formula
-        const remainingSalary = driverSalary - driverAdvance;
+        // Prefer embedded amount.
+        // Otherwise use TripExpense amount.
+        const weighbridge =
+          embeddedWeighbridge > 0
+            ? embeddedWeighbridge
+            : weighbridgeExpense;
 
-        const officePay = remainingSalary + actualExpense;
+        // Only four expenses are included
+        loading = round(loading);
+        unloading = round(unloading);
+        PC = round(PC);
 
-        // Trip totals
+        const actualExpense = round(
+          loading + unloading + PC + weighbridge
+        );
+
+        // Settlement calculation
+        const remainingSalary = round(
+          driverSalary - driverAdvance
+        );
+
+        const officePay = round(
+          remainingSalary + actualExpense
+        );
+
+        // Update trip totals
         tripDriverSalary += driverSalary;
         tripAdvance += driverAdvance;
         tripExpense += actualExpense;
@@ -1312,20 +1364,20 @@ exports.getDriverSettlement = async (req, res) => {
           driver1: leg.driver1 || null,
           driver2: leg.driver2 || null,
 
-          driverSalary,
+          driverSalary: round(driverSalary),
 
-          freightAmount: Number(
-            leg.estimatedFreightAmount || 0,
+          freightAmount: round(
+            leg.estimatedFreightAmount
           ),
 
           driverAdvanceEntries,
-          driverAdvance,
+          driverAdvance: round(driverAdvance),
 
           expenses: {
             loading,
             unloading,
             PC,
-            weighbridge,
+            weighbridge: round(weighbridge),
             totalExpense: actualExpense,
           },
 
@@ -1336,11 +1388,11 @@ exports.getDriverSettlement = async (req, res) => {
         });
       }
 
-      // Trip totals
-      tripDriverSalary = Number(tripDriverSalary.toFixed(2));
-      tripAdvance = Number(tripAdvance.toFixed(2));
-      tripExpense = Number(tripExpense.toFixed(2));
-      tripOfficeShouldPay = Number(tripOfficeShouldPay.toFixed(2));
+      // Final trip totals
+      tripDriverSalary = round(tripDriverSalary);
+      tripAdvance = round(tripAdvance);
+      tripExpense = round(tripExpense);
+      tripOfficeShouldPay = round(tripOfficeShouldPay);
 
       totalDriverSalary += tripDriverSalary;
       totalAdvance += tripAdvance;
@@ -1364,29 +1416,37 @@ exports.getDriverSettlement = async (req, res) => {
       });
     }
 
-    const round = (value) =>
-      Number(Number(value || 0).toFixed(2));
-
+    // Round overall totals
     totalDriverSalary = round(totalDriverSalary);
     totalAdvance = round(totalAdvance);
     totalExpense = round(totalExpense);
     totalOfficeShouldPay = round(totalOfficeShouldPay);
 
-    // Total payable follows the latest settlement formula
-    const totalPayable = Math.max(totalOfficeShouldPay, 0);
+    // Total payable
+    const totalPayable = Math.max(
+      totalOfficeShouldPay,
+      0
+    );
 
     const settledAmount = existingSettledAmount;
 
     const balanceAmount = Math.max(
       totalPayable - settledAmount,
-      0,
+      0
     );
 
+    // Settlement status
     let status = "Pending";
 
-    if (totalPayable > 0 && settledAmount >= totalPayable) {
+    if (
+      totalPayable > 0 &&
+      settledAmount >= totalPayable
+    ) {
       status = "Settled";
-    } else if (settledAmount > 0 && settledAmount < totalPayable) {
+    } else if (
+      settledAmount > 0 &&
+      settledAmount < totalPayable
+    ) {
       status = "Partial";
     }
 
@@ -1427,6 +1487,7 @@ exports.getDriverSettlement = async (req, res) => {
         trips: settlementTrips,
       },
     });
+
   } catch (error) {
     console.error("getDriverSettlement error:", error);
 
@@ -1437,6 +1498,7 @@ exports.getDriverSettlement = async (req, res) => {
     });
   }
 };
+
 
 /* =========================================================
    SETTLE DRIVER TRIPS
